@@ -1,140 +1,42 @@
 name: Render 3D Clip
-
-# Manual trigger only: GitHub repo page -> Actions tab -> "Render 3D Clip" -> Run workflow.
-# Frames are split into parallel chunks, each chunk runs on its own free runner,
-# then a merge job stitches all frames into one MP4 artifact.
 on:
   workflow_dispatch:
     inputs:
       scene:
-        description: "Scene folder name (scenes/ ke andar)"
-        required: true
-        default: "test-globe"
-        type: string
+        description: Scene folder name
+        default: test-globe
       fps:
-        description: "Frames per second"
-        required: true
-        default: "24"
-        type: string
-      duration:
-        description: "Duration seconds me"
-        required: true
+        description: FPS
+        default: "12"
+      dur:
+        description: Duration seconds
         default: "8"
-        type: string
-      chunks:
-        description: "Kitne parallel hisso me baantein (1-12)"
-        required: true
-        default: "6"
-        type: string
-      width:
-        description: "Width px"
-        required: true
-        default: "810"
-        type: string
-      height:
-        description: "Height px"
-        required: true
-        default: "1440"
-        type: string
-
-permissions:
-  contents: read
-
 jobs:
-  plan:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.make.outputs.matrix }}
-      total: ${{ steps.make.outputs.total }}
-    steps:
-      - id: make
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import json, math, os
-          fps = float("${{ inputs.fps }}")
-          dur = float("${{ inputs.duration }}")
-          chunks = max(1, min(12, int("${{ inputs.chunks }}")))
-          total = round(fps * dur)
-          per = math.ceil(total / chunks)
-          inc = []
-          for i in range(chunks):
-              start = i * per
-              end = min(total, start + per)
-              if start < end:
-                  inc.append({"chunk": i, "start": start, "end": end})
-          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write("matrix=" + json.dumps({"include": inc}) + "\n")
-              f.write(f"total={total}\n")
-          print("total frames", total, "chunks", inc)
-          PY
-
   render:
-    needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
+      - name: Unzip render pack
+        run: unzip -o github-render-pack.zip
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-      - name: Install three + puppeteer (bundled Chromium)
-        run: npm install --no-audit --no-fund
-      - name: Render chunk ${{ matrix.chunk }} (frames ${{ matrix.start }}-${{ matrix.end }})
+          node-version: 20
+      - name: Install
+        run: npm install
+      - name: Render frames
         env:
           SCENE: ${{ inputs.scene }}
           FPS: ${{ inputs.fps }}
-          DUR: ${{ inputs.duration }}
-          WIDTH: ${{ inputs.width }}
-          HEIGHT: ${{ inputs.height }}
-          START: ${{ matrix.start }}
-          END: ${{ matrix.end }}
+          DUR: ${{ inputs.dur }}
+          WIDTH: "720"
+          HEIGHT: "1280"
           OUT: frames
         run: node render.mjs
-      - name: Upload chunk frames
-        uses: actions/upload-artifact@v4
-        with:
-          name: frames-chunk-${{ matrix.chunk }}
-          path: frames/
-          retention-days: 7
-          if-no-files-found: error
-
-  merge:
-    needs: [plan, render]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Download all chunk frames
-        uses: actions/download-artifact@v4
-        with:
-          pattern: frames-chunk-*
-          path: all-frames
-          merge-multiple: true
-      - name: Check frame count
-        shell: bash
+      - name: Make MP4
         run: |
-          count=$(ls all-frames/f*.jpg | wc -l)
-          echo "frames mile: $count / ${{ needs.plan.outputs.total }}"
-          test "$count" -eq "${{ needs.plan.outputs.total }}"
-      - name: Install ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-      - name: Stitch MP4 (720x1280 final)
-        shell: bash
-        run: |
-          ffmpeg -y -framerate ${{ inputs.fps }} -i all-frames/f%05d.jpg \
-            -vf "scale=720:1280:flags=lanczos,format=yuv420p" \
-            -c:v libx264 -crf 20 -preset medium -movflags +faststart \
-            ${{ inputs.scene }}.mp4
-          ffprobe -v error -show_entries format=duration,size \
-            -show_entries stream=width,height,r_frame_rate \
-            -of default=nw=1 ${{ inputs.scene }}.mp4
-      - name: Upload final MP4
-        uses: actions/upload-artifact@v4
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          ffmpeg -y -framerate ${{ inputs.fps }} -i frames/f%05d.jpg -c:v libx264 -pix_fmt yuv420p -crf 23 -movflags +faststart clip.mp4
+      - uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.scene }}-mp4
-          path: ${{ inputs.scene }}.mp4
-          retention-days: 14
-          if-no-files-found: error
+          name: clip
+          path: clip.mp4
